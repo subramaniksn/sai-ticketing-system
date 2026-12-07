@@ -1,7 +1,9 @@
 const makeWASocket = require("@whiskeysockets/baileys").default;
 const {
   useMultiFileAuthState,
-  DisconnectReason
+  DisconnectReason,
+  fetchLatestWaWebVersion,
+  fetchLatestBaileysVersion
 } = require("@whiskeysockets/baileys");
 
 const fs = require("fs");
@@ -11,6 +13,20 @@ const qrcodeTerminal = require("qrcode-terminal");
 
 const AUTH_DIR = path.join(__dirname, "auth_info_baileys");
 const RECONNECT_DELAY_MS = 5000;
+
+// WhatsApp rejects outdated Web client versions with status 405
+// ("client_too_old"). The version bundled with Baileys 7.0.0-rc14
+// (2.3000.1043857760) was retired on 2026-12-05, so we resolve a current one
+// instead of relying on the bundled default.
+const BAILEYS_VERSION_URL =
+  "https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/packages/baileys/src/Defaults/baileys-version.json";
+const FALLBACK_WA_VERSION = [2, 3000, 1057620564];
+const VERSION_CACHE_MS = 6 * 60 * 60 * 1000;
+
+let waVersionCache = null;
+// Set after a 405 so the next attempt prefers the live version from WhatsApp
+// over the curated one, in case the curated value is what got rejected.
+let preferLiveVersion = false;
 
 let sock = null;
 let isWhatsAppReady = false;
@@ -127,6 +143,90 @@ async function stopSocket() {
   }
 }
 
+function isValidWebVersion(version) {
+  return (
+    Array.isArray(version) &&
+    version.length === 3 &&
+    version.every((part) => Number.isInteger(part) && part > 0)
+  );
+}
+
+async function fetchBaileysRepoVersion() {
+  if (typeof fetch !== "function") {
+    throw new Error("global fetch is unavailable on this Node version");
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const response = await fetch(BAILEYS_VERSION_URL, {
+      signal: controller.signal,
+      headers: { accept: "application/json" }
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const body = await response.json();
+    return body.version;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Resolve a WhatsApp Web version that WhatsApp will accept. Maintainers'
+// curated value wins; the live sw.js value is the next best guess.
+async function resolveWaWebVersion({ force = false } = {}) {
+  if (
+    !force &&
+    waVersionCache &&
+    Date.now() - waVersionCache.at < VERSION_CACHE_MS
+  ) {
+    return waVersionCache.version;
+  }
+
+  const curatedSources = [
+    ["Baileys repo", fetchBaileysRepoVersion],
+    ["live WhatsApp Web", async () => (await fetchLatestWaWebVersion({})).version],
+    ["installed Baileys", async () => (await fetchLatestBaileysVersion()).version]
+  ];
+
+  const sources = preferLiveVersion
+    ? [
+        ["live WhatsApp Web", async () => (await fetchLatestWaWebVersion({})).version],
+        ...curatedSources
+      ]
+    : curatedSources;
+
+  for (const [source, load] of sources) {
+    try {
+      const version = await load();
+
+      if (isValidWebVersion(version)) {
+        waVersionCache = { version, at: Date.now(), source };
+        console.log(
+          `📱 WhatsApp Web version: ${version.join(".")} (${source})`
+        );
+        return version;
+      }
+
+      console.warn(`Ignoring invalid WhatsApp version from ${source}`);
+    } catch (error) {
+      console.warn(
+        `Could not resolve WhatsApp version from ${source}: ${error.message}`
+      );
+    }
+  }
+
+  console.warn(
+    `⚠️ Using built-in WhatsApp Web version ${FALLBACK_WA_VERSION.join(".")}`
+  );
+  waVersionCache = { version: FALLBACK_WA_VERSION, at: Date.now(), source: "built-in" };
+  return FALLBACK_WA_VERSION;
+}
+
 async function startWhatsApp({ fresh = false } = {}) {
   if (connectionStarting) {
     return getWhatsAppStatus();
@@ -143,9 +243,11 @@ async function startWhatsApp({ fresh = false } = {}) {
     }
 
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const version = await resolveWaWebVersion();
 
     const newSocket = makeWASocket({
       auth: state,
+      version,
       printQRInTerminal: false,
       browser: ["SAI Ticketing System", "Chrome", "1.0.0"]
     });
@@ -174,6 +276,7 @@ async function startWhatsApp({ fresh = false } = {}) {
         connectedAt = new Date().toISOString();
         lastError = null;
         autoRecoveryAttempted = false;
+        preferLiveVersion = false;
         resetQr();
 
         console.log("========================================");
@@ -192,10 +295,21 @@ async function startWhatsApp({ fresh = false } = {}) {
           lastDisconnect?.error?.message ||
           `Connection closed (${statusCode || "unknown"})`;
 
-        console.error(
-          "❌ WhatsApp connection closed:",
-          statusCode || "unknown"
-        );
+        if (statusCode === 405) {
+          // WhatsApp rejected the advertised Web client version as too old.
+          // Drop the cached version so the next attempt resolves a fresh one.
+          waVersionCache = null;
+          preferLiveVersion = true;
+          console.error(
+            "❌ WhatsApp rejected the Web client version (405 client_too_old). " +
+              "A newer version will be resolved on the next attempt."
+          );
+        } else {
+          console.error(
+            "❌ WhatsApp connection closed:",
+            statusCode || "unknown"
+          );
+        }
 
         if (statusCode === DisconnectReason.loggedOut) {
           resetQr();
