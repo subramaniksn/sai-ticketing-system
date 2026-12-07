@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useMemo, useEffect } from "react";
 import API from "../api";
 import AmcAccessDetails from "../components/AmcAccessDetails";
+import WhatsAppPanel from "../components/WhatsAppPanel";
 
 // ✅ FIXED STYLES - NO CIRCULAR REFERENCES (input defined FIRST)
 const styles = {
@@ -1255,6 +1256,8 @@ const td = {
           </div>
         </div>
       </div>
+
+      <WhatsAppPanel />
 
       <div style={{
         background: "white", padding: "20px", borderRadius: "16px", marginBottom: "24px",

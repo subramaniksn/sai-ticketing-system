@@ -4,6 +4,7 @@ const cors = require("cors");
 
 const authRoutes = require("./routes/authRoutes");
 const ticketRoutes = require("./routes/ticketRoutes");
+const whatsappRoutes = require("./routes/whatsappRoutes");
 const { startEscalationJob } = require("./escalationJob");
 const { createEmailIntakeJob } = require("./emailIntakeJob");
 const emailService = require("./emailService");
@@ -15,6 +16,7 @@ app.use(express.json());
 
 // ✅ ROUTES
 app.use("/api/auth", authRoutes);
+app.use("/api/whatsapp", whatsappRoutes);
 app.use("/api/tickets", ticketRoutes);
 app.use("/api", ticketRoutes);
 

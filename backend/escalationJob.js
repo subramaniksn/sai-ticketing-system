@@ -40,7 +40,11 @@ async function checkReminders() {
     for (const ticket of rows) {
       console.log(`20-minute reminder: ${ticket.TicketNo} -> ${ticket.EngineerEmail}`);
 
+      let delivered = false;
+      let hasPhone = false;
+
       if (ticket.EngineerPhone) {
+        hasPhone = true;
         const message =
           `⏰ *Reminder — Ticket Not Started!*\n\n` +
           `👤 Engineer: *${nameFromEmail(ticket.EngineerEmail)}*\n` +
@@ -50,15 +54,27 @@ async function checkReminders() {
           `🚨 This ticket was assigned 20 minutes ago and has NOT been started yet.\n\n` +
           `Please login immediately:\nhttps://ticket.saiautomation.co.in`;
 
-        await sendManagerWhatsApp(ticket.EngineerPhone, message);
+        const result = await sendManagerWhatsApp(ticket.EngineerPhone, message);
+        delivered = result.sent;
+
+        if (!delivered) {
+          console.warn(
+            `20-minute reminder for ${ticket.TicketNo} not delivered (${result.reason || "unknown"}); will retry`
+          );
+        }
       } else {
         console.warn(`Engineer phone not found for ${ticket.EngineerEmail}; reminder skipped`);
       }
 
-      await pool.query(
-        `UPDATE public."Tickets" SET "ReminderSent" = true WHERE "TicketID" = $1`,
-        [ticket.TicketID]
-      );
+      // Only mark as sent when it was actually delivered. Leaving the flag
+      // false means it will retry on the next run, including after WhatsApp
+      // reconnects.
+      if (!hasPhone || delivered) {
+        await pool.query(
+          `UPDATE public."Tickets" SET "ReminderSent" = true WHERE "TicketID" = $1`,
+          [ticket.TicketID]
+        );
+      }
     }
   } catch (error) {
     console.error("Reminder check error:", error.message);
@@ -85,7 +101,11 @@ async function checkOneHourNotCompleted() {
     for (const ticket of rows) {
       console.log(`1-hour not-completed alert: ${ticket.TicketNo} -> ${ticket.EngineerEmail}`);
 
+      let delivered = false;
+      let hasPhone = false;
+
       if (ticket.EngineerPhone) {
+        hasPhone = true;
         const message =
           `⏳ *Reminder — Task Still In Progress!*\n\n` +
           `👤 Engineer: *${nameFromEmail(ticket.EngineerEmail)}*\n` +
@@ -95,15 +115,25 @@ async function checkOneHourNotCompleted() {
           `🚨 You started this ticket over 1 hour ago and it is still not completed.\n\n` +
           `Please update the status or resolve the ticket:\nhttps://ticket.saiautomation.co.in`;
 
-        await sendManagerWhatsApp(ticket.EngineerPhone, message);
+        const result = await sendManagerWhatsApp(ticket.EngineerPhone, message);
+        delivered = result.sent;
+
+        if (!delivered) {
+          console.warn(
+            `1-hour alert for ${ticket.TicketNo} not delivered (${result.reason || "unknown"}); will retry`
+          );
+        }
       } else {
         console.warn(`Engineer phone not found for ${ticket.EngineerEmail}; 1-hour alert skipped`);
       }
 
-      await pool.query(
-        `UPDATE public."Tickets" SET "OneHourAlertSent" = true WHERE "TicketID" = $1`,
-        [ticket.TicketID]
-      );
+      // Keep the flag false when delivery failed so the alert retries later.
+      if (!hasPhone || delivered) {
+        await pool.query(
+          `UPDATE public."Tickets" SET "OneHourAlertSent" = true WHERE "TicketID" = $1`,
+          [ticket.TicketID]
+        );
+      }
     }
   } catch (error) {
     console.error("1-hour not-completed check error:", error.message);
@@ -143,8 +173,10 @@ async function checkEscalations() {
       try {
         const slaHours = SLA_HOURS[ticket.priority] || "N/A";
 
+        let delivered = !dispatchers.length;
+
         if (dispatchers.length) {
-          await Promise.all(
+          const deliveryResults = await Promise.all(
             dispatchers.map((d) => {
               const perDispatcherMessage =
                 `🚨 *SLA ESCALATION — SAI Automation*\n\n` +
@@ -163,11 +195,21 @@ async function checkEscalations() {
               return sendManagerWhatsApp(d.Phone, perDispatcherMessage);
             })
           );
+
+          delivered = deliveryResults.some((result) => result && result.sent);
+          if (!delivered) {
+            console.warn(
+              `SLA escalation for ${ticket.TicketNo} was not delivered to any dispatcher; will retry`
+            );
+          }
         } else {
           console.warn(`No dispatcher phone found; SLA escalation for ${ticket.TicketNo} not sent`);
         }
 
-        sentTicketIds.push(ticket.TicketID);
+        // Only mark as sent when at least one dispatcher actually received it.
+        if (delivered) {
+          sentTicketIds.push(ticket.TicketID);
+        }
       } catch (error) {
         console.error(`SLA WhatsApp failed for ${ticket.TicketNo}:`, error.message);
       }

@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../api";
 import AmcAccessDetails from "../components/AmcAccessDetails";
+import WhatsAppPanel from "../components/WhatsAppPanel";
 
 
 const parseSqlDate = (dateString) => {
@@ -510,6 +511,8 @@ export default function ManagerDashboard() {
           <button onClick={() => setShowLogoutConfirm(true)} style={styles.logoutButton}>🚪 Logout</button>
         </div>
       </div>
+
+      <WhatsAppPanel />
 
       {loadError && (
         <div style={{
